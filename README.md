@@ -1,6 +1,6 @@
 # Arbeitslos
 
-A calm, responsive job-discovery experience for people looking for work in Germany. The app searches a public job feed, displays only the listing fields available from that feed, and keeps saved roles and application notes in the visitor’s browser.
+A calm, responsive job-discovery experience for people looking for work in Germany. The app searches a public job feed and lets people use Google sign-in to keep saved roles and application tracking private to their account.
 
 ## Run locally
 
@@ -26,14 +26,20 @@ Open [http://localhost:3000](http://localhost:3000).
 ```text
 src/
   app/
+    auth/callback/route.ts  Google OAuth callback and session exchange
     api/jobs/route.ts    Cached job-feed proxy, normalization and filtering
     globals.css          Responsive visual system
     layout.tsx           App metadata and document layout
     page.tsx             Main page
   components/
-    job-explorer.tsx     Search, saved jobs, tracker and details UI
+    job-explorer.tsx     Search, account, saved jobs, tracker and details UI
   lib/
+    account-data.ts      Per-user data loading and legacy browser-data import
     jobs.ts              Feed schema, field validation and normalization
+    supabase/
+      client.ts          Browser Supabase client
+supabase/
+  migrations/            Per-user tables and row-level security policies
 ```
 
 ## Job data
@@ -44,12 +50,30 @@ The inspected feed provides an ID, company, title, location, original URL, posti
 
 The API endpoint `/api/jobs` supports keyword, city/state, category, employment type, language and visa filters, with 12 results per page. Search filters are reflected in the page URL and can be bookmarked.
 
-## Local-first features and limitations
+## Google sign-in and account storage
 
-Saved jobs, application status, and theme preference are stored in browser `localStorage`. They are private to that browser and are not synchronized between devices. The application tracker is a personal reminder; opening an external job page does not mark a role as applied.
+Create a Supabase project, then configure the app:
 
-This project does not include user accounts, a database, email, an admin console, or a persistent ingestion service. The in-memory feed cache is per server process and is lost on restart; a cold server instance must download the feed once. Use shared object storage or a database and scheduled ingestion before scaling to multiple server instances.
+1. Copy `.env.example` to `.env.local` (`Copy-Item .env.example .env.local` in PowerShell) and add the project URL and **publishable** key from your Supabase project settings:
+
+   ```text
+   NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your-publishable-key
+   ```
+
+2. In the Supabase SQL Editor, run [`supabase/migrations/20261114230000_add_user_job_data.sql`](./supabase/migrations/20261114230000_add_user_job_data.sql). It creates the saved-job and application tables and enables row-level security so each signed-in user can access only their own rows.
+3. In Google Cloud Console, create an OAuth client and add the Supabase-provided callback URL (shown in the Google provider settings) to its authorized redirect URIs. In Supabase Authentication → Providers, enable Google and enter the Google client ID and secret.
+4. Add `http://localhost:3000/auth/callback` to Supabase’s allowed redirect URLs. Set your production site URL and add its `/auth/callback` URL before deploying.
+5. Restart the development server after editing `.env.local`.
+
+The app uses Supabase Auth for Google accounts and stores saved jobs, application status, timestamps, and private notes in Postgres. Existing saved jobs and tracker entries in this browser are imported once after sign-in; existing cloud rows are kept if an imported row has the same job ID. Theme preference remains local to the browser. Deleting a Supabase Auth user cascades to that user’s saved jobs and applications.
+
+Only the Supabase URL and publishable key belong in `.env.local`; **never put a Supabase service-role key in a `NEXT_PUBLIC_*` variable or browser code**. If the environment variables or Google provider are not configured, public job browsing still works but account features remain unavailable.
+
+The application tracker is a personal reminder; opening an external job page does not mark a role as applied.
+
+The in-memory job-feed cache is per server process and is lost on restart; a cold server instance must download the feed once. Use shared object storage or a database and scheduled ingestion before scaling the job-feed service to multiple server instances.
 
 ## Environment
 
-No secrets are required for local development. `.env.example` is included as a starting point for future server-side configuration.
+The public job feed needs no credentials. Supabase account features require the two public environment variables above. `.env.example` is a template; keep real values in the ignored `.env.local` file.

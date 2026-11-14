@@ -45,7 +45,7 @@ body {
 }
 button, input, select { font: inherit; }
 button { color: inherit; }
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: 3px solid #6b9b7a;
   outline-offset: 3px;
 }
@@ -160,6 +160,23 @@ a { color: inherit; }
   transition: all .18s ease;
 }
 .theme-toggle:hover, .mobile-menu:hover { color: var(--ink); border-color: var(--line-strong); }
+.account-button {
+  min-height: 38px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all .18s ease;
+}
+.account-button:hover { border-color: var(--line-strong); color: var(--ink); }
 .mobile-menu { display: none; }
 .header-cta, .primary-button {
   display: inline-flex;
@@ -613,11 +630,26 @@ a { color: inherit; }
 .tracker-stat strong { font-family: Manrope, "Segoe UI", sans-serif; font-size: 22px; }
 .tracker-stat span { color: var(--ink-soft); font-size: 13px; }
 .application-list { max-width: 870px; display: grid; gap: 9px; }
-.application-card { min-height: 88px; padding: 14px; display: flex; align-items: center; gap: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.application-card { min-height: 88px; padding: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .application-main { min-width: 0; flex: 1; }
 .application-main .job-title-link { max-width: 100%; }
 .application-main .job-company { margin: 4px 0; }
 .application-main small { color: var(--muted); font-size: 12px; }
+.application-notes-label { flex: 0 0 100%; }
+.application-notes {
+  width: 100%;
+  min-height: 62px;
+  padding: 10px 12px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.application-notes::placeholder { color: var(--muted); }
+.application-notes-hint { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; }
 .status-control { width: 135px; flex: 0 0 auto; }
 .remove-application { flex: 0 0 auto; }
 .guide-grid { margin-top: 35px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 13px; }
@@ -654,9 +686,54 @@ a { color: inherit; }
 .modal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .secondary-button { min-height: 40px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-soft); font-size: 13px; font-weight: 700; cursor: pointer; }
 .secondary-button:hover { border-color: var(--green); color: var(--green); }
+.secondary-button:disabled, .google-signin-button:disabled { opacity: .6; cursor: wait; }
 .copy-link-button { display: inline-block; margin-top: 16px; }
 .external-note { margin: 13px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .toast-message { position: fixed; z-index: 80; left: 50%; bottom: 26px; max-width: calc(100vw - 32px); padding: 12px 17px; transform: translateX(-50%); border: 1px solid rgb(255 255 255 / 12%); border-radius: 9px; background: #233c30; color: #f4fbf5; box-shadow: 0 12px 30px rgb(0 0 0 / 20%); font-size: 13px; }
+.account-backdrop { z-index: 70; }
+.account-modal {
+  position: relative;
+  width: min(100%, 440px);
+  max-height: min(700px, 92vh);
+  padding: 38px 32px 30px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--surface);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 22%);
+  text-align: center;
+}
+.account-avatar { width: 52px; height: 52px; margin: 0 auto 15px; display: grid; place-items: center; border-radius: 16px; background: var(--green-soft); color: var(--green); }
+.account-modal h2 { max-width: 340px; margin: 0 auto 8px; font-family: Manrope, "Segoe UI", sans-serif; font-size: 24px; line-height: 1.3; letter-spacing: -.5px; }
+.account-email { margin: 0 0 13px; color: var(--ink-soft); font-size: 14px; overflow-wrap: anywhere; }
+.account-description { max-width: 345px; margin: 0 auto 21px; color: var(--ink-soft); font-size: 14px; line-height: 1.65; }
+.google-signin-button {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color .18s ease, background .18s ease;
+}
+.google-signin-button:hover { border-color: var(--green); background: var(--surface-soft); }
+.google-signin-button > span { color: #4285f4; font-family: Arial, sans-serif; font-size: 20px; font-weight: 800; }
+.account-privacy-note { margin: 14px 0 0; color: var(--muted); font-size: 12px; }
+.account-setup-note { padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); color: var(--ink-soft); text-align: left; }
+.account-setup-note strong { color: var(--ink); font-size: 14px; }
+.account-setup-note p { margin: 7px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.account-setup-note code { padding: 1px 3px; border-radius: 3px; background: var(--surface); font-size: 12px; }
+.account-signout { min-width: 120px; }
+.account-error { margin-top: 16px; text-align: left; }
+.account-loading { color: var(--ink-soft); font-size: 14px; }
 
 :root[data-theme="dark"] .hero-visual { filter: brightness(.76) saturate(.8); }
 :root[data-theme="dark"] .hero-note { filter: brightness(1.15); }
@@ -682,6 +759,8 @@ a { color: inherit; }
   .desktop-nav, .header-cta { display: none; }
   .mobile-menu { display: none; }
   .header-actions { gap: 8px; }
+  .account-button { width: 38px; min-height: 38px; padding: 0; }
+  .account-button span { display: none; }
   .mobile-nav { padding: 0 13px; display: flex; gap: 5px; overflow-x: auto; border-top: 1px solid var(--line); }
   .mobile-nav-link { min-height: 42px; padding: 0 12px; flex: 0 0 auto; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ink-soft); font-size: 13px; font-weight: 600; cursor: pointer; }
   .mobile-nav-link.active { border-bottom-color: var(--green); color: var(--green); }

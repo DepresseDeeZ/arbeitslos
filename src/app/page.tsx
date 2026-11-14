@@ -13,6 +13,7 @@ export default async function Home({
 
   return (
     <JobExplorer
+      initialAuthError={read("auth") === "error"}
       initialFilters={{
         q: read("q"),
         location: read("location"),

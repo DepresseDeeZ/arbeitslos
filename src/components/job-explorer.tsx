@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { AuthChangeEvent, Session, User } from "@supabase/supabase-js";
+import { APPLICATION_STATUSES, loadAccountData, type ApplicationStatus, type TrackedApplication } from "@/lib/account-data";
 import { displayLanguage, displayVisa, type Job } from "@/lib/jobs";
+import { getSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase/client";
 
 const STORAGE_EVENT = "aufwind:storage";
 const STORAGE_ERROR_EVENT = "aufwind:storage-error";
@@ -16,11 +19,6 @@ type Filters = {
   visa: string;
 };
 const FILTER_KEYS: (keyof Filters)[] = ["q", "location", "category", "type", "language", "visa"];
-type TrackedApplication = {
-  job: Job;
-  status: string;
-  addedAt: string;
-};
 type FeedResponse = {
   jobs: Job[];
   total: number;
@@ -31,6 +29,21 @@ type FeedResponse = {
   indexedTotal: number;
   stale: boolean;
 };
+type AccountSnapshot = {
+  userId: string | null;
+  savedJobs: Job[];
+  applications: TrackedApplication[];
+  loading: boolean;
+  error: string;
+};
+
+const EMPTY_ACCOUNT_SNAPSHOT: AccountSnapshot = {
+  userId: null,
+  savedJobs: [],
+  applications: [],
+  loading: false,
+  error: "",
+};
 
 const EMPTY_FILTERS: Filters = {
   q: "",
@@ -40,7 +53,6 @@ const EMPTY_FILTERS: Filters = {
   language: "",
   visa: "",
 };
-const APP_STATUSES = ["Planning", "Applied", "Interview", "Offer", "Closed"];
 const LOCATION_SUGGESTIONS = [
   "Berlin", "Munich", "München", "Hamburg", "Cologne", "Köln", "Nuremberg", "Nürnberg",
   "Düsseldorf", "Frankfurt", "Stuttgart", "Leipzig", "Dresden", "Hannover",
@@ -49,6 +61,10 @@ const LOCATION_SUGGESTIONS = [
   "Sachsen-Anhalt", "Schleswig-Holstein", "Thüringen", "Bavaria", "Hesse", "Lower Saxony",
   "North Rhine-Westphalia", "Rhineland-Palatinate", "Saxony", "Saxony-Anhalt", "Thuringia",
 ];
+
+function isApplicationStatus(value: string): value is ApplicationStatus {
+  return APPLICATION_STATUSES.some((status) => status === value);
+}
 
 function useLocalStorageValue<T>(key: string, fallback: T): [T, (next: T | ((current: T) => T)) => void] {
   const serverSnapshot = JSON.stringify(fallback);
@@ -94,7 +110,7 @@ function Icon({
   size = 18,
   className = "",
 }: {
-  name: "search" | "bookmark" | "arrow" | "pin" | "close" | "sun" | "moon" | "briefcase" | "clock" | "external" | "sparkles" | "check" | "send" | "calendar" | "menu";
+  name: "search" | "bookmark" | "arrow" | "pin" | "close" | "sun" | "moon" | "briefcase" | "clock" | "external" | "sparkles" | "check" | "send" | "calendar" | "menu" | "user";
   size?: number;
   className?: string;
 }) {
@@ -126,6 +142,7 @@ function Icon({
     send: <><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></>,
     calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18" /></>,
     menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
+    user: <><circle cx="12" cy="8" r="4" /><path d="M5 21v-2a7 7 0 0 1 14 0v2" /></>,
   };
 
   return <svg {...common}>{paths[name]}</svg>;
@@ -154,11 +171,13 @@ function formatLocation(job: Job): string {
 function JobCard({
   job,
   saved,
+  busy = false,
   onSave,
   onOpen,
 }: {
   job: Job;
   saved: boolean;
+  busy?: boolean;
   onSave: (job: Job) => void;
   onOpen: (job: Job) => void;
 }) {
@@ -173,6 +192,7 @@ function JobCard({
             type="button"
             aria-label={saved ? `Remove ${job.title} from saved jobs` : `Save ${job.title}`}
             aria-pressed={saved}
+            disabled={busy}
             onClick={() => onSave(job)}
           >
             <Icon name="bookmark" size={17} />
@@ -206,7 +226,13 @@ function EmptyState({ title, body, action }: { title: string; body: string; acti
   );
 }
 
-export default function JobExplorer({ initialFilters }: { initialFilters: Filters }) {
+export default function JobExplorer({
+  initialFilters,
+  initialAuthError = false,
+}: {
+  initialFilters: Filters;
+  initialAuthError?: boolean;
+}) {
   const [view, setView] = useState<View>("jobs");
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -218,15 +244,95 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [savedJobs, setSavedJobs] = useLocalStorageValue<Job[]>("aufwind:saved-jobs", []);
-  const [applications, setApplications] = useLocalStorageValue<TrackedApplication[]>("aufwind:applications", []);
+  const [accountData, setAccountData] = useState<AccountSnapshot>(EMPTY_ACCOUNT_SNAPSHOT);
   const [darkMode, setDarkMode] = useLocalStorageValue<boolean>("aufwind:dark-mode", false);
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState(initialAuthError ? "Google sign-in could not be completed. Please try again." : "");
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(!isSupabaseConfigured());
+  const [accountDialogOpen, setAccountDialogOpen] = useState(initialAuthError);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [accountRefresh, setAccountRefresh] = useState(0);
+  const [pendingActions, setPendingActions] = useState<Set<string>>(new Set());
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const userId = user?.id ?? null;
+  const savedJobs = useMemo(
+    () => userId && accountData.userId === userId ? accountData.savedJobs : [],
+    [userId, accountData.userId, accountData.savedJobs],
+  );
+  const applications = useMemo(
+    () => userId && accountData.userId === userId ? accountData.applications : [],
+    [userId, accountData.userId, accountData.applications],
+  );
+  const accountDataLoading = Boolean(userId && (accountData.userId !== userId || accountData.loading));
+  const accountError = userId && accountData.userId === userId ? accountData.error : "";
 
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
   }, [darkMode]);
+
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+
+    let active = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((
+      _event: AuthChangeEvent,
+      session: Session | null,
+    ) => {
+      if (!active) return;
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      setAuthReady(true);
+      setNoteDrafts({});
+      if (!nextUser) {
+        setAccountData(EMPTY_ACCOUNT_SNAPSHOT);
+      } else {
+        setAccountData((current) => current.userId === nextUser.id
+          ? current
+          : { ...EMPTY_ACCOUNT_SNAPSHOT, userId: nextUser.id, loading: true });
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !userId) return;
+
+    let active = true;
+    void loadAccountData(userId)
+      .then(({ savedJobs: nextSavedJobs, applications: nextApplications, migrationWarning }) => {
+        if (!active) return;
+        setAccountData({
+          userId,
+          savedJobs: nextSavedJobs,
+          applications: nextApplications,
+          loading: false,
+          error: "",
+        });
+        if (migrationWarning) setToast(migrationWarning);
+      })
+      .catch((caught: unknown) => {
+        if (!active) return;
+        const message = caught instanceof Error ? caught.message : "Could not load your account data.";
+        setAccountData({
+          userId,
+          savedJobs: [],
+          applications: [],
+          loading: false,
+          error: message,
+        });
+        setToast(message);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, userId, accountRefresh]);
 
   useEffect(() => {
     const reportStorageError = (event: Event) => {
@@ -290,13 +396,16 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
   }, [toast]);
 
   useEffect(() => {
-    if (!selectedJob) return;
+    if (!selectedJob && !accountDialogOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSelectedJob(null);
+      if (event.key === "Escape") {
+        setSelectedJob(null);
+        setAccountDialogOpen(false);
+      }
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [selectedJob]);
+  }, [selectedJob, accountDialogOpen]);
 
   const savedIds = useMemo(() => new Set(savedJobs.map((job) => job.id)), [savedJobs]);
   const activeFilters = FILTER_KEYS
@@ -308,24 +417,253 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
     setPage(1);
   }, []);
 
-  const toggleSaved = useCallback((job: Job) => {
-    setSavedJobs((current) => {
-      const exists = current.some((saved) => saved.id === job.id);
-      setToast(exists ? "Removed from saved jobs" : "Job saved for later");
-      return exists ? current.filter((saved) => saved.id !== job.id) : [job, ...current];
-    });
-  }, [setSavedJobs]);
+  function updateSavedJobs(update: (current: Job[]) => Job[]) {
+    if (!userId) return;
+    setAccountData((current) => current.userId === userId
+      ? { ...current, savedJobs: update(current.savedJobs) }
+      : current);
+  }
 
-  const trackApplication = useCallback((job: Job) => {
-    setApplications((current) => {
-      if (current.some((application) => application.job.id === job.id)) {
-        setToast("This job is already in your tracker");
-        return current;
-      }
-      setToast("Added to your application tracker");
-      return [{ job, status: "Planning", addedAt: new Date().toISOString() }, ...current];
+  function updateApplications(update: (current: TrackedApplication[]) => TrackedApplication[]) {
+    if (!userId) return;
+    setAccountData((current) => current.userId === userId
+      ? { ...current, applications: update(current.applications) }
+      : current);
+  }
+
+  function retryAccountData() {
+    if (!userId) return;
+    setAccountData((current) => current.userId === userId
+      ? { ...current, loading: true, error: "" }
+      : { ...EMPTY_ACCOUNT_SNAPSHOT, userId, loading: true });
+    setAccountRefresh((current) => current + 1);
+  }
+
+  function requireSignedInUser(): User | null {
+    if (!authReady) {
+      setToast("Checking your account. Please try again in a moment.");
+      return null;
+    }
+    if (!user) {
+      setAccountDialogOpen(true);
+      return null;
+    }
+    if (accountDataLoading) {
+      setToast("Your account data is still loading.");
+      return null;
+    }
+    return user;
+  }
+
+  function setActionPending(key: string, pending: boolean) {
+    setPendingActions((current) => {
+      const next = new Set(current);
+      if (pending) next.add(key);
+      else next.delete(key);
+      return next;
     });
-  }, [setApplications]);
+  }
+
+  async function signInWithGoogle() {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      setToast("Add your Supabase URL and publishable key to enable sign-in.");
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      const callback = new URL("/auth/callback", window.location.origin);
+      const nextPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      callback.searchParams.set("next", nextPath);
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: callback.toString() },
+      });
+      if (error) setToast(`Google sign-in failed: ${error.message}`);
+    } catch (caught) {
+      setToast(caught instanceof Error ? caught.message : "Google sign-in could not be started.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function signOut() {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+
+    setAuthBusy(true);
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        setToast(`Could not sign out: ${error.message}`);
+        return;
+      }
+      setAccountDialogOpen(false);
+      setToast("You’ve signed out.");
+    } catch (caught) {
+      setToast(caught instanceof Error ? caught.message : "Could not sign out.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function toggleSaved(job: Job) {
+    const signedInUser = requireSignedInUser();
+    const supabase = getSupabaseBrowserClient();
+    if (!signedInUser || !supabase) return;
+
+    const exists = savedIds.has(job.id);
+    const actionKey = `saved:${job.id}`;
+    if (pendingActions.has(actionKey)) return;
+    setActionPending(actionKey, true);
+
+    try {
+      const { error } = exists
+        ? await supabase.from("saved_jobs").delete().eq("user_id", signedInUser.id).eq("job_id", job.id)
+        : await supabase.from("saved_jobs").insert({ user_id: signedInUser.id, job_id: job.id, job_data: job });
+      if (error) throw new Error(error.message);
+
+      updateSavedJobs((current) => exists
+        ? current.filter((saved) => saved.id !== job.id)
+        : [job, ...current]);
+      setToast(exists ? "Removed from saved jobs" : "Job saved to your account");
+    } catch (caught) {
+      setToast(caught instanceof Error ? `Could not update saved jobs: ${caught.message}` : "Could not update saved jobs.");
+    } finally {
+      setActionPending(actionKey, false);
+    }
+  }
+
+  async function trackApplication(job: Job) {
+    const signedInUser = requireSignedInUser();
+    const supabase = getSupabaseBrowserClient();
+    if (!signedInUser || !supabase) return;
+
+    if (applications.some((application) => application.job.id === job.id)) {
+      setToast("This job is already in your tracker");
+      return;
+    }
+
+    const actionKey = `application:${job.id}`;
+    if (pendingActions.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    const application: TrackedApplication = {
+      job,
+      status: "Planning",
+      addedAt: new Date().toISOString(),
+      notes: "",
+    };
+
+    try {
+      const { error } = await supabase.from("applications").insert({
+        user_id: signedInUser.id,
+        job_id: job.id,
+        job_data: job,
+        status: application.status,
+        notes: application.notes,
+        added_at: application.addedAt,
+      });
+      if (error) throw new Error(error.message);
+
+      updateApplications((current) => [application, ...current]);
+      setToast("Added to your application tracker");
+    } catch (caught) {
+      setToast(caught instanceof Error ? `Could not add this application: ${caught.message}` : "Could not add this application.");
+    } finally {
+      setActionPending(actionKey, false);
+    }
+  }
+
+  async function updateApplicationStatus(id: string, status: string) {
+    const signedInUser = requireSignedInUser();
+    const supabase = getSupabaseBrowserClient();
+    if (!signedInUser || !supabase) return;
+    if (!isApplicationStatus(status)) {
+      setToast("That application status is not supported.");
+      return;
+    }
+
+    const typedStatus = status;
+    const actionKey = `application:${id}`;
+    if (pendingActions.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    try {
+      const { error } = await supabase
+        .from("applications")
+        .update({ status: typedStatus, updated_at: new Date().toISOString() })
+        .eq("user_id", signedInUser.id)
+        .eq("job_id", id);
+      if (error) throw new Error(error.message);
+
+      updateApplications((current) => current.map((application) =>
+        application.job.id === id ? { ...application, status: typedStatus } : application,
+      ));
+    } catch (caught) {
+      setToast(caught instanceof Error ? `Could not update application: ${caught.message}` : "Could not update application.");
+    } finally {
+      setActionPending(actionKey, false);
+    }
+  }
+
+  function updateApplicationNotesDraft(id: string, notes: string) {
+    setNoteDrafts((current) => ({ ...current, [id]: notes }));
+  }
+
+  async function saveApplicationNotes(id: string, notes: string) {
+    const signedInUser = requireSignedInUser();
+    const supabase = getSupabaseBrowserClient();
+    if (!signedInUser || !supabase) return;
+
+    const actionKey = `notes:${id}`;
+    if (pendingActions.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    try {
+      const { error } = await supabase
+        .from("applications")
+        .update({ notes, updated_at: new Date().toISOString() })
+        .eq("user_id", signedInUser.id)
+        .eq("job_id", id);
+      if (error) throw new Error(error.message);
+      updateApplications((current) => current.map((application) =>
+        application.job.id === id ? { ...application, notes } : application,
+      ));
+      setNoteDrafts((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      setToast("Application notes saved");
+    } catch (caught) {
+      setToast(caught instanceof Error ? `Could not save notes: ${caught.message}` : "Could not save notes.");
+    } finally {
+      setActionPending(actionKey, false);
+    }
+  }
+
+  async function removeApplication(id: string) {
+    const signedInUser = requireSignedInUser();
+    const supabase = getSupabaseBrowserClient();
+    if (!signedInUser || !supabase) return;
+
+    try {
+      const { error } = await supabase
+        .from("applications")
+        .delete()
+        .eq("user_id", signedInUser.id)
+        .eq("job_id", id);
+      if (error) throw new Error(error.message);
+      updateApplications((current) => current.filter((application) => application.job.id !== id));
+      setNoteDrafts((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      setToast("Removed from your application tracker");
+    } catch (caught) {
+      setToast(caught instanceof Error ? `Could not remove application: ${caught.message}` : "Could not remove application.");
+    }
+  }
 
   function clearFilters() {
     setFilters(EMPTY_FILTERS);
@@ -338,14 +676,6 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
     document.getElementById("job-results")?.scrollIntoView({ behavior: "smooth" });
   }
 
-  function updateApplicationStatus(id: string, status: string) {
-    setApplications((current) =>
-      current.map((application) =>
-        application.job.id === id ? { ...application, status } : application,
-      ),
-    );
-  }
-
   async function copyListingLink(job: Job) {
     try {
       await navigator.clipboard.writeText(job.url);
@@ -356,7 +686,7 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
   }
 
   const jobsForView = view === "saved" ? savedJobs : jobs;
-  const applicationCounts = APP_STATUSES.reduce<Record<string, number>>((counts, status) => {
+  const applicationCounts = APPLICATION_STATUSES.reduce<Record<string, number>>((counts, status) => {
     counts[status] = applications.filter((application) => application.status === status).length;
     return counts;
   }, {});
@@ -387,6 +717,15 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
               title={darkMode ? "Light theme" : "Dark theme"}
             >
               <Icon name={darkMode ? "sun" : "moon"} size={18} />
+            </button>
+            <button
+              className="account-button"
+              type="button"
+              aria-label={user ? "Open your account" : "Sign in with Google"}
+              onClick={() => setAccountDialogOpen(true)}
+            >
+              <Icon name="user" size={17} />
+              <span>{authReady ? user ? "Account" : "Sign in" : "Checking"}</span>
             </button>
             <button className="mobile-menu" type="button" onClick={() => setView("jobs")} aria-label="Go to job search">
               <Icon name="menu" size={20} />
@@ -561,6 +900,7 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
                             key={job.id}
                             job={job}
                             saved={savedIds.has(job.id)}
+                            busy={pendingActions.has(`saved:${job.id}`)}
                             onSave={toggleSaved}
                             onOpen={setSelectedJob}
                           />
@@ -614,10 +954,33 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
           <section className="subpage section-wrap">
             <span className="section-kicker">YOUR SHORTLIST</span>
             <h1 className="subpage-title">Saved jobs</h1>
-            <p className="subpage-intro">Keep the roles you like close by, and come back when you’re ready.</p>
-            {savedJobs.length ? (
+            <p className="subpage-intro">Your shortlist is private to your account and available wherever you sign in.</p>
+            {!authReady || accountDataLoading ? (
+              <p className="account-loading" role="status">Loading your saved jobs…</p>
+            ) : !user ? (
+              <EmptyState
+                title="Save roles to your account"
+                body="Sign in with Google to keep your shortlist private and available across devices."
+                action={<button className="primary-button" type="button" onClick={() => setAccountDialogOpen(true)}>Sign in with Google</button>}
+              />
+            ) : accountError ? (
+              <div className="error-state" role="alert">
+                <strong>Your saved jobs couldn’t be loaded.</strong>
+                <p>{accountError}</p>
+                <button className="text-button" type="button" onClick={retryAccountData}>Try again</button>
+              </div>
+            ) : savedJobs.length ? (
               <div className="job-list">
-                {savedJobs.map((job) => <JobCard key={job.id} job={job} saved onSave={toggleSaved} onOpen={setSelectedJob} />)}
+                {savedJobs.map((job) => (
+                  <JobCard
+                    key={job.id}
+                    job={job}
+                    saved
+                    busy={pendingActions.has(`saved:${job.id}`)}
+                    onSave={toggleSaved}
+                    onOpen={setSelectedJob}
+                  />
+                ))}
               </div>
             ) : (
               <EmptyState title="A good role caught your eye?" body="Save a job from your search results and it’ll show up here." action={<button className="primary-button" type="button" onClick={() => setView("jobs")}>Browse open roles <Icon name="arrow" size={16} /></button>} />
@@ -629,34 +992,69 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
           <section className="subpage section-wrap">
             <span className="section-kicker">YOUR NEXT CHAPTER, IN MOTION</span>
             <h1 className="subpage-title">Application tracker</h1>
-            <p className="subpage-intro">A simple place to keep track of the opportunities you’re pursuing.</p>
-            <div className="tracker-stats">
-              {APP_STATUSES.slice(0, 4).map((status) => <div className="tracker-stat" key={status}><strong>{applicationCounts[status] ?? 0}</strong><span>{status}</span></div>)}
-            </div>
-            {applications.length ? (
-              <div className="application-list">
-                {applications.map(({ job, status, addedAt }) => (
-                  <article className="application-card" key={job.id}>
-                    <div className="company-mark" aria-hidden="true">{companyMark(job.company)}</div>
-                    <div className="application-main">
-                      <button className="job-title-link" type="button" onClick={() => setSelectedJob(job)}>{job.title}</button>
-                      <p className="job-company">{job.company} <span>·</span> {formatLocation(job)}</p>
-                      <small>Added {formatDate(addedAt)}</small>
-                    </div>
-                    <label className="status-control">
-                      <span className="sr-only">Application status for {job.title}</span>
-                      <select value={status} onChange={(event) => updateApplicationStatus(job.id, event.target.value)}>
-                        {APP_STATUSES.map((item) => <option key={item}>{item}</option>)}
-                      </select>
-                    </label>
-                    <button className="icon-button remove-application" type="button" aria-label={`Remove ${job.title} from tracker`} onClick={() => setApplications((current) => current.filter((application) => application.job.id !== job.id))}>
-                      <Icon name="close" size={17} />
-                    </button>
-                  </article>
-                ))}
+            <p className="subpage-intro">Track each step, keep private notes, and pick up where you left off on any device.</p>
+            {!authReady || accountDataLoading ? (
+              <p className="account-loading" role="status">Loading your applications…</p>
+            ) : !user ? (
+              <EmptyState
+                title="Keep your applications organised"
+                body="Sign in with Google to track statuses and notes privately across devices."
+                action={<button className="primary-button" type="button" onClick={() => setAccountDialogOpen(true)}>Sign in with Google</button>}
+              />
+            ) : accountError ? (
+              <div className="error-state" role="alert">
+                <strong>Your applications couldn’t be loaded.</strong>
+                <p>{accountError}</p>
+                <button className="text-button" type="button" onClick={retryAccountData}>Try again</button>
               </div>
             ) : (
-              <EmptyState title="Your tracker starts here" body="When you’re ready to follow up on a role, add it from the job details." action={<button className="primary-button" type="button" onClick={() => setView("jobs")}>Find a job <Icon name="arrow" size={16} /></button>} />
+              <>
+                <div className="tracker-stats">
+                  {APPLICATION_STATUSES.slice(0, 4).map((status) => <div className="tracker-stat" key={status}><strong>{applicationCounts[status] ?? 0}</strong><span>{status}</span></div>)}
+                </div>
+                {applications.length ? (
+                  <div className="application-list">
+                    {applications.map(({ job, status, addedAt, notes }) => (
+                      <article className="application-card" key={job.id}>
+                        <div className="company-mark" aria-hidden="true">{companyMark(job.company)}</div>
+                        <div className="application-main">
+                          <button className="job-title-link" type="button" onClick={() => setSelectedJob(job)}>{job.title}</button>
+                          <p className="job-company">{job.company} <span>·</span> {formatLocation(job)}</p>
+                          <small>Added {formatDate(addedAt)}</small>
+                        </div>
+                        <label className="status-control">
+                          <span className="sr-only">Application status for {job.title}</span>
+                          <select value={status} disabled={pendingActions.has(`application:${job.id}`)} onChange={(event) => void updateApplicationStatus(job.id, event.target.value)}>
+                            {APPLICATION_STATUSES.map((item) => <option key={item}>{item}</option>)}
+                          </select>
+                        </label>
+                        <button className="icon-button remove-application" type="button" aria-label={`Remove ${job.title} from tracker`} onClick={() => void removeApplication(job.id)}>
+                          <Icon name="close" size={17} />
+                        </button>
+                        <label className="application-notes-label">
+                          <span className="sr-only">Notes for {job.title}</span>
+                          <textarea
+                            className="application-notes"
+                            value={noteDrafts[job.id] ?? notes}
+                            placeholder="Add a private note…"
+                            rows={2}
+                            disabled={pendingActions.has(`notes:${job.id}`)}
+                            onChange={(event) => updateApplicationNotesDraft(job.id, event.target.value)}
+                            onBlur={(event) => {
+                              if (event.currentTarget.value !== notes) {
+                                void saveApplicationNotes(job.id, event.currentTarget.value);
+                              }
+                            }}
+                          />
+                          <span className="application-notes-hint">Notes save when you leave this field.</span>
+                        </label>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState title="Your tracker starts here" body="When you’re ready to follow up on a role, add it from the job details." action={<button className="primary-button" type="button" onClick={() => setView("jobs")}>Find a job <Icon name="arrow" size={16} /></button>} />
+                )}
+              </>
             )}
           </section>
         )}
@@ -708,15 +1106,67 @@ export default function JobExplorer({ initialFilters }: { initialFilters: Filter
               <a className="primary-button" href={selectedJob.url} target="_blank" rel="noopener noreferrer" onClick={() => setToast("Opening the original application page")}>
                 View original listing <Icon name="external" size={16} />
               </a>
-              <button className="secondary-button" type="button" onClick={() => toggleSaved(selectedJob)}>
+              <button className="secondary-button" type="button" disabled={pendingActions.has(`saved:${selectedJob.id}`)} onClick={() => void toggleSaved(selectedJob)}>
                 <Icon name="bookmark" size={16} />{savedIds.has(selectedJob.id) ? "Saved" : "Save job"}
               </button>
-              <button className="secondary-button" type="button" onClick={() => trackApplication(selectedJob)}>
+              <button className="secondary-button" type="button" disabled={pendingActions.has(`application:${selectedJob.id}`)} onClick={() => void trackApplication(selectedJob)}>
                 <Icon name="check" size={16} />Track application
               </button>
             </div>
             <button className="copy-link-button" type="button" onClick={() => void copyListingLink(selectedJob)}>Copy original listing link</button>
             <p className="external-note">You’ll apply on the original employer or job-board website. Visiting it won’t mark this role as applied.</p>
+          </section>
+        </div>
+      )}
+
+      {accountDialogOpen && (
+        <div
+          className="modal-backdrop account-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setAccountDialogOpen(false);
+          }}
+        >
+          <section className="account-modal" role="dialog" aria-modal="true" aria-labelledby="account-title">
+            <button className="modal-close icon-button" type="button" aria-label="Close account dialog" onClick={() => setAccountDialogOpen(false)}>
+              <Icon name="close" size={19} />
+            </button>
+            {user ? (
+              <>
+                <span className="account-avatar"><Icon name="user" size={23} /></span>
+                <h2 id="account-title">Your account</h2>
+                <p className="account-email">{user.email || "Signed in with Google"}</p>
+                <p className="account-description">Your saved jobs, application statuses and private notes are stored securely with your account.</p>
+                {accountDataLoading && <p className="account-loading" role="status">Syncing your account data…</p>}
+                {accountError && (
+                  <div className="error-state account-error" role="alert">
+                    <p>{accountError}</p>
+                    <button className="text-button" type="button" onClick={retryAccountData}>Try again</button>
+                  </div>
+                )}
+                <button className="secondary-button account-signout" type="button" disabled={authBusy} onClick={() => void signOut()}>
+                  {authBusy ? "Signing out…" : "Sign out"}
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="account-avatar"><Icon name="user" size={23} /></span>
+                <h2 id="account-title">Keep your next move organised.</h2>
+                <p className="account-description">Sign in to save jobs and track applications privately across your devices.</p>
+                {isSupabaseConfigured() ? (
+                  <button className="google-signin-button" type="button" disabled={authBusy} onClick={() => void signInWithGoogle()}>
+                    <span aria-hidden="true">G</span>
+                    {authBusy ? "Connecting to Google…" : "Continue with Google"}
+                  </button>
+                ) : (
+                  <div className="account-setup-note" role="note">
+                    <strong>Sign-in setup is not finished.</strong>
+                    <p>Add <code>NEXT_PUBLIC_SUPABASE_URL</code> and <code>NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> to <code>.env.local</code>, then configure Google sign-in in Supabase.</p>
+                  </div>
+                )}
+                <p className="account-privacy-note">Your account data is visible only to you.</p>
+              </>
+            )}
           </section>
         </div>
       )}
