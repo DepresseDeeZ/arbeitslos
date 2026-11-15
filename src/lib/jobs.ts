@@ -1,5 +1,13 @@
-export const JOB_FEED_URL =
+const LEGACY_JOB_FEED_URL =
   "https://raw.githubusercontent.com/ashishtiwari03/work-in-germany/main/data/jobs.json";
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/+$/, "");
+
+const SUPABASE_JOB_FEED_URL = SUPABASE_URL
+  ? `${SUPABASE_URL}/storage/v1/object/public/job-feed/jobs.json.gz`
+  : null;
+export const JOB_FEED_URL = SUPABASE_JOB_FEED_URL ?? LEGACY_JOB_FEED_URL;
+export const JOB_FEED_IS_COMPRESSED = SUPABASE_JOB_FEED_URL !== null;
+export const LEGACY_JOB_FEED_FALLBACK_URL = LEGACY_JOB_FEED_URL;
 
 export type Job = {
   id: string;

@@ -1,0 +1,144 @@
+name: Refresh job feed
+
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-job-feed
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out this application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out the pinned scraper
+        env:
+          SCRAPER_COMMIT: b5453a4e89ab4f21e171e492489700624c256c3e
+        run: |
+          git init --quiet scraper-source
+          git -C scraper-source remote add origin https://github.com/ashishtiwari03/work-in-germany.git
+          git -C scraper-source fetch --quiet --depth 1 origin "$SCRAPER_COMMIT"
+          git -C scraper-source checkout --quiet --detach FETCH_HEAD
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install scraper dependencies
+        run: python -m pip install --disable-pip-version-check -r scraper-source/requirements.txt
+
+      - name: Retain listings for seven days after last seen
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          config_path = Path("scraper-source/config.yml")
+          config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+          if not isinstance(config, dict) or not isinstance(config.get("settings"), dict):
+              raise SystemExit("Pinned scraper config has no settings section.")
+          if "max_age_days" not in config["settings"]:
+              raise SystemExit("Pinned scraper config has no max_age_days setting.")
+          config["settings"]["max_age_days"] = 7
+          config_path.write_text(
+              yaml.safe_dump(config, sort_keys=False, allow_unicode=True),
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Restore the last published snapshot
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        run: |
+          if [ -z "$SUPABASE_URL" ]; then
+            echo "Configure SUPABASE_URL in repository Actions secrets." >&2
+            exit 1
+          fi
+
+          snapshot_path="$RUNNER_TEMP/previous-job-feed.gz"
+          status="$(curl --silent --show-error \
+            --output "$snapshot_path" \
+            --write-out '%{http_code}' \
+            "${SUPABASE_URL%/}/storage/v1/object/public/job-feed/jobs.json.gz")"
+
+          case "$status" in
+            200)
+              gzip -dc "$snapshot_path" > scraper-source/data/jobs.json
+              echo "Restored the previous feed so the scraper can prune jobs last seen over seven days ago."
+              ;;
+            404)
+              echo "No previous snapshot exists; starting with the pinned scraper's baseline."
+              ;;
+            *)
+              echo "Could not read the previous Supabase job snapshot (HTTP $status)." >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Keep TLS certificate verification enabled
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          scraper = Path("scraper-source/scripts/scraper.py")
+          source = scraper.read_text(encoding="utf-8")
+          unsafe_option = "                verify=False,\n"
+          if source.count(unsafe_option) != 1:
+              raise SystemExit("Expected exactly one Arbeitsagentur TLS-verification bypass.")
+          scraper.write_text(source.replace(unsafe_option, ""), encoding="utf-8")
+          PY
+
+      - name: Run scraper
+        working-directory: scraper-source
+        run: python scripts/scraper.py
+
+      - name: Validate and compress feed
+        run: python scripts/prepare-job-feed.py scraper-source/data/jobs.json job-feed/jobs.json.gz
+
+      - name: Upload feed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-feed
+          path: job-feed/jobs.json.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: scrape
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download feed artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: job-feed
+          path: job-feed
+
+      - name: Publish snapshot to Supabase Storage
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in repository Actions secrets." >&2
+            exit 1
+          fi
+
+          curl --fail-with-body --silent --show-error \
+            --request POST "${SUPABASE_URL%/}/storage/v1/object/job-feed/jobs.json.gz" \
+            --header "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            --header "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            --header "Content-Type: application/gzip" \
+            --header "x-upsert: true" \
+            --data-binary @job-feed/jobs.json.gz

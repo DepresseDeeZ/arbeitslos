@@ -1,5 +1,12 @@
+import { gunzipSync } from "node:zlib";
 import { NextRequest, NextResponse } from "next/server";
-import { JOB_FEED_URL, normalizeJob, type Job } from "@/lib/jobs";
+import {
+  JOB_FEED_IS_COMPRESSED,
+  JOB_FEED_URL,
+  LEGACY_JOB_FEED_FALLBACK_URL,
+  normalizeJob,
+  type Job,
+} from "@/lib/jobs";
 
 type Feed = {
   metadata?: { total?: number; last_updated?: string };
@@ -14,6 +21,7 @@ type NormalizedFeed = {
 };
 
 type FeedSnapshot = NormalizedFeed & { stale: boolean };
+type LoadedFeed = { feed: NormalizedFeed; usedFallback: boolean };
 
 const PAGE_SIZE = 12;
 const FEED_CACHE_TTL = 21_600_000;
@@ -112,8 +120,8 @@ function isValidFeed(value: unknown): value is Feed {
   return typeof value === "object" && value !== null && "jobs" in value && Array.isArray(value.jobs);
 }
 
-async function loadNormalizedFeed(): Promise<NormalizedFeed> {
-  const response = await fetch(JOB_FEED_URL, {
+async function loadNormalizedFeedFromUrl(url: string, compressed: boolean): Promise<NormalizedFeed> {
+  const response = await fetch(url, {
     cache: "no-store",
     headers: { Accept: "application/json" },
   });
@@ -121,7 +129,17 @@ async function loadNormalizedFeed(): Promise<NormalizedFeed> {
     throw new Error(`The job feed returned HTTP ${response.status}.`);
   }
 
-  const payload: unknown = await response.json();
+  const body = Buffer.from(await response.arrayBuffer());
+  let payload: unknown;
+  try {
+    const json = compressed ? gunzipSync(body).toString("utf8") : body.toString("utf8");
+    payload = JSON.parse(json);
+  } catch (error) {
+    throw new Error(
+      `The job feed could not be decoded: ${error instanceof Error ? error.message : "unknown error"}`,
+    );
+  }
+
   if (!isValidFeed(payload)) {
     throw new Error("The job feed returned an unexpected data structure.");
   }
@@ -150,6 +168,22 @@ async function loadNormalizedFeed(): Promise<NormalizedFeed> {
   };
 }
 
+async function loadNormalizedFeed(): Promise<LoadedFeed> {
+  try {
+    return {
+      feed: await loadNormalizedFeedFromUrl(JOB_FEED_URL, JOB_FEED_IS_COMPRESSED),
+      usedFallback: false,
+    };
+  } catch (error) {
+    if (JOB_FEED_URL === LEGACY_JOB_FEED_FALLBACK_URL) throw error;
+    console.error("Supabase job snapshot unavailable; trying the legacy public feed.", error);
+    return {
+      feed: await loadNormalizedFeedFromUrl(LEGACY_JOB_FEED_FALLBACK_URL, false),
+      usedFallback: true,
+    };
+  }
+}
+
 async function getNormalizedFeed(): Promise<FeedSnapshot> {
   const now = Date.now();
   if (cachedFeed && now < cacheExpiresAt) return { ...cachedFeed, stale: false };
@@ -158,11 +192,11 @@ async function getNormalizedFeed(): Promise<FeedSnapshot> {
 
   feedRefresh = (async () => {
     try {
-      const feed = await loadNormalizedFeed();
+      const { feed, usedFallback } = await loadNormalizedFeed();
       cachedFeed = feed;
-      cacheExpiresAt = Date.now() + FEED_CACHE_TTL;
-      retryRefreshAt = 0;
-      return { ...feed, stale: false };
+      cacheExpiresAt = usedFallback ? Date.now() : Date.now() + FEED_CACHE_TTL;
+      retryRefreshAt = usedFallback ? Date.now() + FAILED_REFRESH_RETRY : 0;
+      return { ...feed, stale: usedFallback };
     } catch (error) {
       console.error("Job feed refresh failed.", error);
       if (cachedFeed) {
