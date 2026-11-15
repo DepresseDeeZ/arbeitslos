@@ -670,6 +670,15 @@ export default function JobExplorer({
     setPage(1);
   }
 
+  function goHome() {
+    setView("jobs");
+    setFilters((current) => FILTER_KEYS.some((key) => current[key]) ? EMPTY_FILTERS : current);
+    setPage(1);
+    setSelectedJob(null);
+    setAccountDialogOpen(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   function pickLocation(location: string) {
     setView("jobs");
     updateFilter("location", location);
@@ -696,7 +705,7 @@ export default function JobExplorer({
       <a className="skip-link" href="#main-content">Skip to content</a>
       <header className="site-header">
         <div className="header-inner">
-          <button className="brand" type="button" onClick={() => setView("jobs")} aria-label="Arbeitslos, find jobs">
+          <button className="brand" type="button" onClick={goHome} aria-label="Arbeitslos, find jobs">
             <span className="brand-mark">A<span>.</span></span>
             <span>Arbeitslos</span>
           </button>
@@ -1077,7 +1086,7 @@ export default function JobExplorer({
 
       <footer className="site-footer">
         <div className="footer-inner">
-          <button className="brand footer-brand" type="button" onClick={() => setView("jobs")}><span className="brand-mark">A<span>.</span></span><span>Arbeitslos</span></button>
+          <button className="brand footer-brand" type="button" onClick={goHome}><span className="brand-mark">A<span>.</span></span><span>Arbeitslos</span></button>
           <p>Make room for what’s next.</p>
           <span className="footer-note">Job information is provided by original listing sources.</span>
         </div>
