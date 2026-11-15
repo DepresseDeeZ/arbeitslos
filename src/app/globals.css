@@ -11,6 +11,9 @@
   --green: #245c49;
   --green-dark: #194b3a;
   --green-soft: #e7f0e9;
+  --primary-action: var(--green);
+  --primary-action-hover: var(--green-dark);
+  --primary-action-text: #ffffff;
   --yellow: #e8c879;
   --shadow: 0 15px 40px rgb(34 54 45 / 7%);
 }
@@ -28,6 +31,9 @@
   --green: #a4d3b3;
   --green-dark: #c7e4ce;
   --green-soft: #23372a;
+  --primary-action: #2f6d4f;
+  --primary-action-hover: #3b805b;
+  --primary-action-text: #ffffff;
   --yellow: #e8c879;
   --shadow: 0 15px 40px rgb(0 0 0 / 20%);
 }
@@ -187,15 +193,15 @@ a { color: inherit; }
   padding: 0 16px;
   border: 0;
   border-radius: 9px;
-  background: var(--green);
-  color: white;
+  background: var(--primary-action);
+  color: var(--primary-action-text);
   font-size: 14px;
   font-weight: 700;
   text-decoration: none;
   cursor: pointer;
   transition: background .18s ease, transform .18s ease;
 }
-.header-cta:hover, .primary-button:hover { background: var(--green-dark); transform: translateY(-1px); }
+.header-cta:hover, .primary-button:hover { background: var(--primary-action-hover); transform: translateY(-1px); }
 .mobile-nav { display: none; }
 
 .hero-section {

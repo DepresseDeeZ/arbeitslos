@@ -706,7 +706,7 @@ export default function JobExplorer({
               Saved <span className="nav-count">{savedJobs.length}</span>
             </button>
             <button className={view === "applications" ? "nav-link active" : "nav-link"} onClick={() => setView("applications")}>My applications</button>
-            <button className={view === "guide" ? "nav-link active" : "nav-link"} onClick={() => setView("guide")}>Career guide</button>
+            {/* <button className={view === "guide" ? "nav-link active" : "nav-link"} onClick={() => setView("guide")}>Career guide</button> */}
           </nav>
           <div className="header-actions">
             <button
