@@ -749,7 +749,7 @@ export default function JobExplorer({
             ["jobs", "Jobs"],
             ["saved", `Saved${savedJobs.length ? ` · ${savedJobs.length}` : ""}`],
             ["applications", "Tracker"],
-            ["guide", "Guide"],
+            // ["guide", "Guide"],
           ] as [View, string][]).map(([item, label]) => (
             <button key={item} className={view === item ? "mobile-nav-link active" : "mobile-nav-link"} onClick={() => setView(item)}>
               {label}
