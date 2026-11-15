@@ -67,7 +67,7 @@ jobs:
             exit 1
           fi
 
-          snapshot_path="$RUNNER_TEMP/previous-job-feed.gz"
+          snapshot_path="$RUNNER_TEMP/previous-job-feed-response"
           status="$(curl --silent --show-error \
             --output "$snapshot_path" \
             --write-out '%{http_code}' \
@@ -77,6 +77,14 @@ jobs:
             200)
               gzip -dc "$snapshot_path" > scraper-source/data/jobs.json
               echo "Restored the previous feed so the scraper can prune jobs last seen over seven days ago."
+              ;;
+            400)
+              if python -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("code") == "NoSuchKey" else 1)' "$snapshot_path"; then
+                echo "No previous snapshot exists; starting with the pinned scraper's baseline."
+              else
+                echo "Supabase rejected the previous snapshot request (HTTP 400)." >&2
+                exit 1
+              fi
               ;;
             404)
               echo "No previous snapshot exists; starting with the pinned scraper's baseline."
